@@ -1,4 +1,4 @@
-name: Build YMOR Windows x64 - CREATE DOWNLOAD
+name: YMOR Windows x64 - BUILD REAL PORTABLE ZIP
 
 on:
   workflow_dispatch:
@@ -11,22 +11,22 @@ permissions:
   contents: read
 
 concurrency:
-  group: ymor-windows-x64-${{ github.ref }}
+  group: ymor-windows-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   build-windows-x64:
-    name: COMPILE YMOR AND UPLOAD WINDOWS ZIP
+    name: BUILD REAL YMOR WINDOWS x64
     runs-on: windows-latest
     timeout-minutes: 180
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           submodules: false
 
-      - name: Verify and extract the two YMOR source ZIPs
+      - name: Identify and extract YMOR source
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
