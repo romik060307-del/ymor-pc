@@ -1,34 +1,34 @@
-name: Build YMOR for Windows PC
+name: Build YMOR Windows x64 - CREATE DOWNLOAD
 
 on:
-  push:
-    branches: [main, master]
   workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
 
 permissions:
   contents: read
 
 concurrency:
-  group: ymor-windows-pc-${{ github.ref }}
-  cancel-in-progress: true
+  group: ymor-windows-x64-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   build-windows-x64:
-    name: Build Windows 64-bit desktop package
+    name: COMPILE YMOR AND UPLOAD WINDOWS ZIP
     runs-on: windows-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
         with:
           submodules: false
 
-      # Upload two source ZIP parts (each below GitHub's 25 MiB browser limit).
-      # Both archives contain disjoint project files and are extracted into one tree.
-      - name: Locate or extract YMOR source project
+      - name: Verify and extract the two YMOR source ZIPs
         shell: pwsh
         run: |
-          $ErrorActionPreference = "Stop"
+          $ErrorActionPreference = 'Stop'
           $workspace = $env:GITHUB_WORKSPACE
           $projectDir = $workspace
