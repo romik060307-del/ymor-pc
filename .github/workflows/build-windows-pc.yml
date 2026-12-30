@@ -77,6 +77,25 @@ jobs:
           Write-Host "SOURCE_FILE_COUNT=$sourceCount"
           Write-Host 'SOURCE_CHECK=PASS'
 
+      - name: Fix ProGuard build errors
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $project = $env:PROJECT_DIR
+
+          # 1) Gradle 9.7.0 bug: "getStandardOutput(...) must not be null" kills the ProGuard task.
+          $wrapperFile = Join-Path $project 'gradle/wrapper/gradle-wrapper.properties'
+          $wrapper = Get-Content -LiteralPath $wrapperFile -Raw
+          $wrapper = $wrapper -creplace '(?m)^distributionUrl=[^\r\n]*', 'distributionUrl=https\://services.gradle.org/distributions/gradle-9.8.2-bin.zip'
+          $wrapper = $wrapper -creplace '(?m)^distributionSha256Sum=[^\r\n]*', 'distributionSha256Sum=21bd5da2de49b642904077f38c0efdc7778e92b3ed0889392dca61b97e389607'
+          Set-Content -LiteralPath $wrapperFile -Value $wrapper -NoNewline
+          if ((Get-Content -LiteralPath $wrapperFile -Raw) -notmatch 'gradle-9\.8\.2-bin\.zip') { throw 'Gagal mengganti versi Gradle.' }
+
+          # 2) javacv ships without its optional OpenCV/OpenGL libraries, so ProGuard must not stop on them.
+          $rules = Join-Path $project 'desktopApp/proguard-rules.pro'
+          Add-Content -LiteralPath $rules -Value "`n-dontwarn org.bytedeco.javacv.**"
+          Write-Host 'PROGUARD_FIX=PASS'
+
       - name: Restore required source submodules
         shell: pwsh
         run: |
@@ -155,7 +174,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           Push-Location $env:PROJECT_DIR
           try {
-            .\gradlew.bat --no-daemon '-Pmetrolist.desktop.arch=x86_64' '-Pmetrolist.debug=false' :desktopApp:assembleWindowsRelease --stacktrace
+            .\gradlew.bat --no-daemon '-Pmetrolist.desktop.arch=x86_64' '-Pmetrolist.debug=false' :desktopApp:assembleWindowsRelease --no-configuration-cache --stacktrace
             if ($LASTEXITCODE -ne 0) { throw 'Gradle gagal mengompilasi YMOR Windows x64.' }
           }
           finally {
