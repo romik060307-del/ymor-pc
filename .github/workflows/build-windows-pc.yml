@@ -34,7 +34,7 @@ jobs:
           $projectDir = $workspace
 
           if (-not (Test-Path (Join-Path $workspace 'gradlew.bat'))) {
-            $part1 = Join-Path $workspace 'YMOR-PC-Source-Part-01.zip'
+            $part1 = Join-Path $workspace 'YMOR-PC-Source-Part-01 (2).zip'
             $part2 = Join-Path $workspace 'YMOR-PC-Source-Part-02.zip'
             foreach ($archive in @($part1, $part2)) {
               if (-not (Test-Path $archive)) {
