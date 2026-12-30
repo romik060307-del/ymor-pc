@@ -1,0 +1,213 @@
+name: YMOR Windows x64 - BUILD REAL PORTABLE ZIP
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ymor-windows-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-windows-x64:
+    name: BUILD REAL YMOR WINDOWS x64
+    runs-on: windows-latest
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          submodules: false
+
+      - name: Identify and extract YMOR source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $workspace = $env:GITHUB_WORKSPACE
+          $projectDir = $workspace
+
+          if (-not (Test-Path (Join-Path $workspace 'gradlew.bat'))) {
+            $part1 = Join-Path $workspace 'YMOR-PC-Source-Part-01.zip'
+            $part2 = Join-Path $workspace 'YMOR-PC-Source-Part-02.zip'
+            foreach ($archive in @($part1, $part2)) {
+              if (-not (Test-Path $archive)) {
+                throw "ZIP source tidak ditemukan: $archive. Upload kedua ZIP ke root repository."
+              }
+              if ((Get-Item -LiteralPath $archive).Length -le 0) {
+                throw "ZIP source kosong: $archive"
+              }
+            }
+
+            $extractRoot = Join-Path $env:RUNNER_TEMP 'ymor-source'
+            Remove-Item -LiteralPath $extractRoot -Recurse -Force -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Force -Path $extractRoot | Out-Null
+            Expand-Archive -LiteralPath $part1 -DestinationPath $extractRoot -Force
+            Expand-Archive -LiteralPath $part2 -DestinationPath $extractRoot -Force
+
+            $wrapper = Get-ChildItem -Path $extractRoot -Recurse -File -Filter 'gradlew.bat' | Select-Object -First 1
+            if ($null -eq $wrapper) {
+              throw 'gradlew.bat tidak ditemukan setelah kedua ZIP diekstrak.'
+            }
+            $projectDir = $wrapper.Directory.FullName
+          }
+
+          $requiredFiles = @(
+            'gradlew.bat',
+            'settings.gradle.kts',
+            'desktopApp/build.gradle.kts',
+            'desktopApp/packaging-launchers.gradle.kts',
+            'metro-wv2-helper/metro-wv2-helper.csproj'
+          )
+          foreach ($relativePath in $requiredFiles) {
+            if (-not (Test-Path -LiteralPath (Join-Path $projectDir $relativePath))) {
+              throw "Source YMOR tidak lengkap. File wajib tidak ada: $relativePath"
+            }
+          }
+
+          $sourceCount = (Get-ChildItem -Path $projectDir -Recurse -File | Measure-Object).Count
+          "PROJECT_DIR=$projectDir" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Write-Host "PROJECT_DIR=$projectDir"
+          Write-Host "SOURCE_FILE_COUNT=$sourceCount"
+          Write-Host 'SOURCE_CHECK=PASS'
+
+      - name: Restore required source submodules
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $project = $env:PROJECT_DIR
+
+          $metroproto = Join-Path $project 'metroproto'
+          $protoFile = Get-ChildItem -Path $metroproto -Recurse -File -Filter '*.proto' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($null -eq $protoFile) {
+            Remove-Item -LiteralPath $metroproto -Recurse -Force -ErrorAction SilentlyContinue
+            git clone --depth 1 https://github.com/MetrolistGroup/metroproto.git $metroproto
+            if ($LASTEXITCODE -ne 0) { throw 'Gagal mengunduh source submodule metroproto.' }
+          }
+
+          $libopus = Join-Path $project 'opusDecoder/src/main/jni/libopus'
+          if (-not (Test-Path (Join-Path $libopus 'CMakeLists.txt'))) {
+            Remove-Item -LiteralPath $libopus -Recurse -Force -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Force -Path (Split-Path $libopus -Parent) | Out-Null
+            git clone --depth 1 https://github.com/xiph/opus.git $libopus
+            if ($LASTEXITCODE -ne 0) { throw 'Gagal mengunduh source libopus.' }
+            git -C $libopus fetch --depth 1 origin refs/tags/v1.5.2:refs/tags/v1.5.2
+            if ($LASTEXITCODE -ne 0) { throw 'Gagal mengambil tag libopus v1.5.2.' }
+            git -C $libopus checkout --detach ddbe48383984d56acd9e1ab6a090c54ca6b735a6
+            if ($LASTEXITCODE -ne 0) { throw 'Gagal memilih commit libopus yang sesuai dengan project.' }
+          }
+
+          $protoFile = Get-ChildItem -Path $metroproto -Recurse -File -Filter '*.proto' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($null -eq $protoFile) { throw 'Source metroproto tidak berisi file .proto.' }
+          if (-not (Test-Path (Join-Path $libopus 'CMakeLists.txt'))) { throw 'Source libopus tidak lengkap.' }
+          Write-Host 'SUBMODULE_CHECK=PASS'
+
+      - name: Set up JDK 25 x64
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '25'
+          architecture: x64
+
+      - name: Set up .NET 10 SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build Windows WebView2 sign-in helper
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $helperProject = Join-Path $env:PROJECT_DIR 'metro-wv2-helper'
+          Push-Location $helperProject
+          try {
+            dotnet publish .\metro-wv2-helper.csproj `
+              --configuration Release `
+              --runtime win-x64 `
+              --self-contained true `
+              -p:PublishSingleFile=true `
+              -p:IncludeNativeLibrariesForSelfExtract=true `
+              -p:DebugType=None `
+              -p:DebugSymbols=false `
+              --output "$env:RUNNER_TEMP/ymor-wv2-helper"
+            if ($LASTEXITCODE -ne 0) { throw 'Build helper WebView2 gagal.' }
+
+            $helperExe = Join-Path $env:RUNNER_TEMP 'ymor-wv2-helper/metro-wv2-helper.exe'
+            if (-not (Test-Path -LiteralPath $helperExe)) { throw 'metro-wv2-helper.exe tidak dihasilkan.' }
+            $destination = Join-Path $env:PROJECT_DIR 'desktopApp/src/desktopMain/resources/windows'
+            New-Item -ItemType Directory -Force -Path $destination | Out-Null
+            Copy-Item -LiteralPath $helperExe -Destination (Join-Path $destination 'metro-wv2-helper.exe') -Force
+          }
+          finally {
+            Pop-Location
+          }
+          Write-Host 'WEBVIEW2_HELPER_BUILD=PASS'
+
+      - name: Compile YMOR and package Windows x64
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Push-Location $env:PROJECT_DIR
+          try {
+            .\gradlew.bat --no-daemon '-Pmetrolist.desktop.arch=x86_64' '-Pmetrolist.debug=false' :desktopApp:assembleWindowsRelease --stacktrace
+            if ($LASTEXITCODE -ne 0) { throw 'Gradle gagal mengompilasi YMOR Windows x64.' }
+          }
+          finally {
+            Pop-Location
+          }
+
+      - name: Verify EXE and prepare download package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $builtZip = Join-Path $env:PROJECT_DIR 'dist/Metrolist-Desktop-Windows.zip'
+          if (-not (Test-Path -LiteralPath $builtZip)) {
+            throw "Paket hasil build tidak ditemukan: $builtZip"
+          }
+          if ((Get-Item -LiteralPath $builtZip).Length -lt 1000000) {
+            throw 'Paket hasil build terlalu kecil; dianggap tidak valid.'
+          }
+
+          $verifyDir = Join-Path $env:RUNNER_TEMP 'ymor-package-check'
+          Remove-Item -LiteralPath $verifyDir -Recurse -Force -ErrorAction SilentlyContinue
+          Expand-Archive -LiteralPath $builtZip -DestinationPath $verifyDir -Force
+          $exe = Get-ChildItem -Path $verifyDir -Recurse -File -Filter 'YMOR.exe' | Select-Object -First 1
+          if ($null -eq $exe) { throw 'YMOR.exe tidak ditemukan di dalam ZIP hasil build.' }
+
+          $artifactDir = Join-Path $env:GITHUB_WORKSPACE 'YMOR-WINDOWS-DOWNLOAD'
+          New-Item -ItemType Directory -Force -Path $artifactDir | Out-Null
+          $target = Join-Path $artifactDir 'YMOR-PC-Windows-x64.zip'
+          Copy-Item -LiteralPath $builtZip -Destination $target -Force
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath (Join-Path $artifactDir 'YMOR-PC-Windows-x64.sha256') -Value "$hash  YMOR-PC-Windows-x64.zip" -NoNewline
+          Write-Host "VERIFIED_EXE=$($exe.FullName)"
+          Write-Host "PACKAGE_BYTES=$((Get-Item -LiteralPath $target).Length)"
+          Write-Host "PACKAGE_SHA256=$hash"
+
+      - name: Upload the actual Windows download
+        uses: actions/upload-artifact@v7
+        with:
+          name: YMOR-PC-Windows-x64
+          path: |
+            YMOR-WINDOWS-DOWNLOAD/YMOR-PC-Windows-x64.zip
+            YMOR-WINDOWS-DOWNLOAD/YMOR-PC-Windows-x64.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Confirm artifact was prepared
+        if: success()
+        shell: pwsh
+        run: |
+          @'
+          ## YMOR Windows x64 package created
+
+          Artifact name: **YMOR-PC-Windows-x64**
+
+          The package was checked to contain `YMOR.exe`. Download it from the Artifacts section above.
+          '@ | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
